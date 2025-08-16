@@ -23,6 +23,7 @@ public partial class AttributeParser<TAttribute, TAttributeValue> : IAttributePa
 
     protected readonly string _attributeName;
     protected readonly string _attributeValueName;
+    protected readonly XmlReaderSettings _readerSettings;
     private static readonly char[] _separator = [','];
 
     #endregion
@@ -37,6 +38,15 @@ public partial class AttributeParser<TAttribute, TAttributeValue> : IAttributePa
 
         _attributeService = attributeService;
         _localizationService = localizationService;
+        
+        _readerSettings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            IgnoreComments = true,
+            IgnoreWhitespace = true,
+            CloseInput = false,
+            NameTable = new NameTable()
+        };
     }
 
     #endregion
@@ -81,23 +91,23 @@ public partial class AttributeParser<TAttribute, TAttributeValue> : IAttributePa
 
         try
         {
-            var xmlDoc = new XmlDocument();
-            xmlDoc.LoadXml(attributesXml);
+            using var sr = new StringReader(attributesXml);
+            using var xr = XmlReader.Create(sr, _readerSettings);
 
-            var nodes = xmlDoc.SelectNodes(@$"//Attributes/{_attributeName}");
+            var nt = xr.NameTable;
+            var elAttr = nt.Add(_attributeName);
+            var attId = nt.Add("ID");
 
-            if (nodes == null)
-                return Enumerable.Empty<int>();
-
-            foreach (XmlNode node in nodes)
+            while (xr.Read())
             {
-                if (node.Attributes?["ID"] == null)
-                    continue;
-
-                var str1 = node.Attributes["ID"].InnerText.Trim();
-
-                if (int.TryParse(str1, out var id))
-                    ids.Add(id);
+                if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.Name, elAttr))
+                {
+                    var idText = xr.GetAttribute(attId);
+                    if (!string.IsNullOrEmpty(idText) && int.TryParse(idText, out var id))
+                    {
+                        ids.Add(id);
+                    }
+                }
             }
         }
         catch
@@ -203,40 +213,47 @@ public partial class AttributeParser<TAttribute, TAttributeValue> : IAttributePa
     /// <returns>Attribute value</returns>
     public virtual IList<string> ParseValues(string attributesXml, int attributeId)
     {
-        var selectedAddressAttributeValues = new List<string>();
+        var selectedValues = new List<string>();
         if (string.IsNullOrEmpty(attributesXml))
-            return selectedAddressAttributeValues;
+            return selectedValues;
 
         try
         {
-            var xmlDoc = new XmlDocument();
-            xmlDoc.LoadXml(attributesXml);
+            using var sr = new StringReader(attributesXml);
+            using var xr = XmlReader.Create(sr, _readerSettings);
 
-            var nodeList1 = xmlDoc.SelectNodes(@$"//Attributes/{_attributeName}");
-            if (nodeList1 == null)
-                return new List<string>();
+            var nt = xr.NameTable;
+            var elAttr = nt.Add(_attributeName);
+            var elVal = nt.Add(_attributeValueName);
+            var elValue = nt.Add("Value");
+            var attId = nt.Add("ID");
 
-            foreach (XmlNode node1 in nodeList1)
+            var inMatchingAttr = false;
+
+            while (xr.Read())
             {
-                if (node1.Attributes?["ID"] == null)
-                    continue;
-
-                var str1 = node1.Attributes["ID"].InnerText.Trim();
-                if (!int.TryParse(str1, out var id))
-                    continue;
-
-                if (id != attributeId)
-                    continue;
-
-                var nodeList2 = node1.SelectNodes(@$"{_attributeValueName}/Value");
-
-                if (nodeList2 == null)
-                    continue;
-
-                foreach (XmlNode node2 in nodeList2)
+                if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.Name, elAttr))
                 {
-                    var value = node2.InnerText.Trim();
-                    selectedAddressAttributeValues.Add(value);
+                    var idText = xr.GetAttribute(attId);
+                    inMatchingAttr = int.TryParse(idText, out var id) && id == attributeId;
+                }
+                else if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.Name, elVal) && inMatchingAttr)
+                {
+                    var depth = xr.Depth;
+                    xr.Read();
+                    while (xr.Depth > depth)
+                    {
+                        if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.Name, elValue))
+                        {
+                            var value = xr.ReadElementContentAsString().Trim();
+                            if (!string.IsNullOrEmpty(value))
+                                selectedValues.Add(value);
+                            continue;
+                        }
+
+                        if (!xr.Read())
+                            break;
+                    }
                 }
             }
         }
@@ -245,7 +262,7 @@ public partial class AttributeParser<TAttribute, TAttributeValue> : IAttributePa
             //ignore
         }
 
-        return selectedAddressAttributeValues;
+        return selectedValues;
     }
 
     /// <summary>
