@@ -24,6 +24,7 @@ public partial class ProductAttributeParser : IProductAttributeParser
     protected readonly IProductAttributeService _productAttributeService;
     protected readonly IRepository<ProductAttributeValue> _productAttributeValueRepository;
     protected readonly IWorkContext _workContext;
+    protected readonly XmlReaderSettings _readerSettings;
 
     private static readonly char[] _separator = [','];
 
@@ -44,6 +45,15 @@ public partial class ProductAttributeParser : IProductAttributeParser
         _productAttributeValueRepository = productAttributeValueRepository;
         _workContext = workContext;
         _localizationService = localizationService;
+        
+        _readerSettings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            IgnoreComments = true,
+            IgnoreWhitespace = true,
+            CloseInput = false,
+            NameTable = new NameTable()
+        };
     }
 
     #endregion
@@ -99,24 +109,57 @@ public partial class ProductAttributeParser : IProductAttributeParser
 
         try
         {
-            var xmlDoc = new XmlDocument();
-            xmlDoc.LoadXml(attributesXml);
+            using var sr = new StringReader(attributesXml);
+            using var xr = XmlReader.Create(sr, _readerSettings);
 
-            foreach (XmlNode attributeNode in xmlDoc.SelectNodes(@"//Attributes/ProductAttribute"))
+            // Atomize commonly used element/attribute names into this instance's NameTable
+            var nt = xr.NameTable;
+            var elAttr = nt.Add("ProductAttribute");
+            var elVal = nt.Add("ProductAttributeValue");
+            var elValue = nt.Add("Value");
+            var elQuantity = nt.Add("Quantity");
+            var attId = nt.Add("ID");
+
+            string currentAttrId;
+            int currentAttrIntId;
+            var inCorrectAttribute = false;
+
+            xr.Read();
+            while (true)
             {
-                if (attributeNode.Attributes?["ID"] == null)
-                    continue;
-
-                if (!int.TryParse(attributeNode.Attributes["ID"].InnerText.Trim(), out var attributeId) ||
-                    attributeId != productAttributeMappingId)
-                    continue;
-
-                foreach (XmlNode attributeValue in attributeNode.SelectNodes("ProductAttributeValue"))
+                if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.Name, elAttr))
                 {
-                    var value = attributeValue.SelectSingleNode("Value").InnerText.Trim();
-                    var quantityNode = attributeValue.SelectSingleNode("Quantity");
-                    selectedValues.Add(new Tuple<string, string>(value, quantityNode != null ? quantityNode.InnerText.Trim() : string.Empty));
+                    currentAttrId = xr.GetAttribute(attId);
+                    inCorrectAttribute = int.TryParse(currentAttrId, out currentAttrIntId) && currentAttrIntId == productAttributeMappingId;
                 }
+                else if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.Name, elVal) && inCorrectAttribute)
+                {
+                    string value = null;
+                    var quantity = string.Empty;
+                    var depth = xr.Depth;
+                    xr.Read();
+                    while (xr.Depth > depth)
+                    {
+                        if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.Name, elValue))
+                        {
+                            value = xr.ReadElementContentAsString().Trim();
+                            continue;
+                        }
+                        if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.Name, elQuantity))
+                        {
+                            quantity = xr.ReadElementContentAsString().Trim();
+                            continue;
+                        }
+
+                        if (!xr.Read())
+                            break;
+                    }
+                    if (value != null)
+                        selectedValues.Add(new Tuple<string, string>(value, quantity));
+                }
+
+                if (!xr.Read())
+                    break;
             }
         }
         catch
@@ -393,22 +436,24 @@ public partial class ProductAttributeParser : IProductAttributeParser
 
         try
         {
-            var xmlDoc = new XmlDocument();
-            xmlDoc.LoadXml(attributesXml);
+            using var sr = new StringReader(attributesXml);
+            using var xr = XmlReader.Create(sr, _readerSettings);
 
-            var elements = xmlDoc.SelectNodes(@$"//Attributes/{ChildElementName}");
+            // Atomize commonly used element/attribute names into this instance's NameTable
+            var nt = xr.NameTable;
+            var elAttr = nt.Add("ProductAttribute");
+            var attId = nt.Add("ID");
 
-            if (elements == null)
-                return Array.Empty<int>();
-
-            foreach (XmlNode node in elements)
+            while (xr.Read())
             {
-                if (node.Attributes?["ID"] == null)
-                    continue;
-
-                var attributeValue = node.Attributes["ID"].InnerText.Trim();
-                if (int.TryParse(attributeValue, out var id))
-                    ids.Add(id);
+                if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.Name, elAttr))
+                {
+                    var idText = xr.GetAttribute(attId);
+                    if (!string.IsNullOrEmpty(idText) && int.TryParse(idText, out var id))
+                    {
+                        ids.Add(id);
+                    }
+                }
             }
         }
         catch
@@ -515,27 +560,64 @@ public partial class ProductAttributeParser : IProductAttributeParser
 
         try
         {
-            var xmlDoc = new XmlDocument();
-            xmlDoc.LoadXml(attributesXml);
+            using var sr = new StringReader(attributesXml);
+            using var xr = XmlReader.Create(sr, _readerSettings);
 
-            var nodeList1 = xmlDoc.SelectNodes(@"//Attributes/ProductAttribute");
-            foreach (XmlNode node1 in nodeList1)
+            var nt = xr.NameTable;
+            var elAttributes = nt.Add("Attributes");
+            var elAttr       = nt.Add("ProductAttribute");
+            var elVal        = nt.Add("ProductAttributeValue");
+            var elValue      = nt.Add("Value");
+            var attId        = nt.Add("ID");
+
+            var inAttributes = false;
+            var inMatchingAttr = false;
+
+            while (xr.Read())
             {
-                if (node1.Attributes?["ID"] == null)
-                    continue;
-
-                var str1 = node1.Attributes["ID"].InnerText.Trim();
-                if (!int.TryParse(str1, out var id))
-                    continue;
-
-                if (id != productAttributeMappingId)
-                    continue;
-
-                var nodeList2 = node1.SelectNodes(@"ProductAttributeValue/Value");
-                foreach (XmlNode node2 in nodeList2)
+                if (xr.NodeType == XmlNodeType.Element)
                 {
-                    var value = node2.InnerText.Trim();
-                    selectedValues.Add(value);
+                    if (ReferenceEquals(xr.LocalName, elAttributes))
+                    {
+                        inAttributes = true;
+                    }
+                    // Skip elements unless we are inside <Attributes> and the element is <ProductAttribute>
+                    else if (!inAttributes && !ReferenceEquals(xr.LocalName, elAttr))
+                    {
+                        continue;
+                    }
+                    else if (ReferenceEquals(xr.LocalName, elAttr))
+                    {
+                        var idStr = xr.GetAttribute(attId);
+                        inMatchingAttr = int.TryParse(idStr?.Trim(), out var id) && id == productAttributeMappingId;
+                    }
+                    else if (inMatchingAttr && ReferenceEquals(xr.LocalName, elVal))
+                    {
+                        // Walk direct children of <ProductAttributeValue>
+                        var baseDepth = xr.Depth;
+                        while (xr.Read() && xr.Depth > baseDepth)
+                        {
+                            if (xr.NodeType != XmlNodeType.Element) continue;
+
+                            if (ReferenceEquals(xr.LocalName, elValue))
+                            {
+                                var value = xr.ReadElementContentAsString().Trim(); // advances past </Value>
+                                if (value.Length > 0)
+                                    selectedValues.Add(value);
+                            }
+                            else
+                            {
+                                xr.Skip(); // consume unknown child blocks, if any
+                            }
+                        }
+                    }
+                }
+                else if (xr.NodeType == XmlNodeType.EndElement)
+                {
+                    if (ReferenceEquals(xr.LocalName, elAttr))
+                        inMatchingAttr = false;
+                    else if (ReferenceEquals(xr.LocalName, elAttributes))
+                        inAttributes = false;
                 }
             }
         }
@@ -1080,8 +1162,8 @@ public partial class ProductAttributeParser : IProductAttributeParser
     /// <param name="senderEmail">Sender email</param>
     /// <param name="giftCardMessage">Message</param>
     public void GetGiftCardAttribute(string attributesXml, out string recipientName,
-        out string recipientEmail, out string senderName,
-        out string senderEmail, out string giftCardMessage)
+            out string recipientEmail, out string senderName,
+            out string senderEmail, out string giftCardMessage)
     {
         recipientName = string.Empty;
         recipientEmail = string.Empty;
@@ -1091,25 +1173,66 @@ public partial class ProductAttributeParser : IProductAttributeParser
 
         try
         {
-            var xmlDoc = new XmlDocument();
-            xmlDoc.LoadXml(attributesXml);
+            if (string.IsNullOrEmpty(attributesXml))
+                return;
 
-            var recipientNameElement = (XmlElement)xmlDoc.SelectSingleNode(@"//Attributes/GiftCardInfo/RecipientName");
-            var recipientEmailElement = (XmlElement)xmlDoc.SelectSingleNode(@"//Attributes/GiftCardInfo/RecipientEmail");
-            var senderNameElement = (XmlElement)xmlDoc.SelectSingleNode(@"//Attributes/GiftCardInfo/SenderName");
-            var senderEmailElement = (XmlElement)xmlDoc.SelectSingleNode(@"//Attributes/GiftCardInfo/SenderEmail");
-            var messageElement = (XmlElement)xmlDoc.SelectSingleNode(@"//Attributes/GiftCardInfo/Message");
+            using var sr = new StringReader(attributesXml);
+            using var xr = XmlReader.Create(sr, _readerSettings);
 
-            if (recipientNameElement != null)
-                recipientName = recipientNameElement.InnerText;
-            if (recipientEmailElement != null)
-                recipientEmail = recipientEmailElement.InnerText;
-            if (senderNameElement != null)
-                senderName = senderNameElement.InnerText;
-            if (senderEmailElement != null)
-                senderEmail = senderEmailElement.InnerText;
-            if (messageElement != null)
-                giftCardMessage = messageElement.InnerText;
+            var nt = xr.NameTable;
+            var elGift = nt.Add("GiftCardInfo");
+            var elRecipientName = nt.Add("RecipientName");
+            var elRecipientEmail = nt.Add("RecipientEmail");
+            var elSenderName = nt.Add("SenderName");
+            var elSenderEmail = nt.Add("SenderEmail");
+            var elMessage = nt.Add("Message");
+
+            while (xr.Read())
+            {
+                // When you hit <GiftCardInfo>
+                if (xr.NodeType == XmlNodeType.Element && ReferenceEquals(xr.LocalName, elGift))
+                {
+                    using var sub = xr.ReadSubtree();
+                    sub.Read();          // on <GiftCardInfo>
+                    sub.MoveToContent(); // normalize
+                    
+                    while (true)
+                    {
+                        if (sub.NodeType == XmlNodeType.Element)
+                        {
+                            if (ReferenceEquals(sub.LocalName, elRecipientName))
+                            {
+                                recipientName = sub.ReadElementContentAsString().Trim();
+                                continue;
+                            }
+                            if (ReferenceEquals(sub.LocalName, elRecipientEmail))
+                            {
+                                recipientEmail = sub.ReadElementContentAsString().Trim();
+                                continue;
+                            }
+                            if (ReferenceEquals(sub.LocalName, elSenderName))
+                            {
+                                senderName = sub.ReadElementContentAsString().Trim();
+                                continue;
+                            }
+                            if (ReferenceEquals(sub.LocalName, elSenderEmail))
+                            {
+                                senderEmail = sub.ReadElementContentAsString().Trim();
+                                continue;
+                            }
+                            if (ReferenceEquals(sub.LocalName, elMessage))
+                            {
+                                giftCardMessage = sub.ReadElementContentAsString().Trim();
+                                continue;
+                            }
+                        }
+
+                        // Move forward when not on a start element
+                        if (!sub.Read())
+                            break;
+                    }
+                }
+            }
         }
         catch
         {
